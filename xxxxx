@@ -1,0 +1,250 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Windows;
+using TagLib;
+
+namespace MP3ID3Cleaner
+{
+    public partial class MainWindow : Window
+    {
+        private List<string> mp3Files = new List<string>();
+        private Dictionary<string, Dictionary<string, string>> changes = new Dictionary<string, Dictionary<string, string>>();
+
+        public MainWindow()
+        {
+            InitializeComponent();
+        }
+
+        private void BrowseButton_Click(object sender, RoutedEventArgs e)
+        {
+            var dialog = new System.Windows.Forms.FolderBrowserDialog();
+            if (dialog.ShowDialog() == System.Windows.Forms.DialogResult.OK)
+            {
+                FolderPath.Text = dialog.SelectedPath;
+                ScanMP3Files();
+            }
+        }
+
+        private void ScanMP3Files()
+        {
+            mp3Files.Clear();
+            try
+            {
+                var folder = new DirectoryInfo(FolderPath.Text);
+                mp3Files = folder.GetFiles("*.mp3", SearchOption.AllDirectories).Select(f => f.FullName).ToList();
+                StatusLabel.Content = $"Gefunden: {mp3Files.Count} MP3-Dateien";
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Fehler: {ex.Message}");
+            }
+        }
+
+        private string CleanText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return text;
+
+            if (ReplaceUnderscores.IsChecked == true)
+                text = text.Replace("_", " ");
+
+            if (FixUTF8.IsChecked == true)
+            {
+                text = text.Replace("Ãœ", "U")
+                    .Replace("Ã¼", "u")
+                    .Replace("Ä±", "i")
+                    .Replace("Ä°", "I")
+                    .Replace("Ã–", "O")
+                    .Replace("Ã¶", "o")
+                    .Replace("Ã‡", "C")
+                    .Replace("Ã§", "c")
+                    .Replace("Åž", "S")
+                    .Replace("ÅŸ", "s")
+                    .Replace("Äž", "G")
+                    .Replace("ÄŸ", "g");
+            }
+
+            if (FixTurkish.IsChecked == true)
+            {
+                text = text.Replace("Ç", "C")
+                    .Replace("ç", "c")
+                    .Replace("Ğ", "G")
+                    .Replace("ğ", "g")
+                    .Replace("İ", "I")
+                    .Replace("ı", "i")
+                    .Replace("Ö", "O")
+                    .Replace("ö", "o")
+                    .Replace("Ş", "S")
+                    .Replace("ş", "s")
+                    .Replace("Ü", "U")
+                    .Replace("ü", "u");
+            }
+
+            if (RemoveBrackets.IsChecked == true)
+                text = System.Text.RegularExpressions.Regex.Replace(text, @"\(.*?\)", "");
+
+            if (RemoveSpecialChars.IsChecked == true)
+                text = System.Text.RegularExpressions.Regex.Replace(text, @"[~#§]", "");
+
+            text = System.Text.RegularExpressions.Regex.Replace(text, @"\s+", " ");
+            text = text.Trim();
+
+            if (ApplyTitleCase.IsChecked == true)
+            {
+                var words = text.Split(new[] { ' ', '-' }, StringSplitOptions.None);
+                text = string.Join(" ", words.Select(w => 
+                    w.Length > 0 ? char.ToUpper(w[0]) + w.Substring(1).ToLower() : w));
+            }
+
+            return text;
+        }
+
+        private void PreviewButton_Click(object sender, RoutedEventArgs e)
+        {
+            changes.Clear();
+            int changedCount = 0;
+
+            foreach (var filePath in mp3Files)
+            {
+                try
+                {
+                    var file = TagLib.File.Create(filePath);
+                    var tag = file.Tag;
+                    var fileChanges = new Dictionary<string, string>();
+
+                    if (CleanTitle.IsChecked == true && !string.IsNullOrEmpty(tag.Title))
+                    {
+                        var cleaned = CleanText(tag.Title);
+                        if (cleaned != tag.Title)
+                            fileChanges["Titel"] = $"{tag.Title} → {cleaned}";
+                    }
+
+                    if (CleanArtist.IsChecked == true && !string.IsNullOrEmpty(tag.FirstPerformer))
+                    {
+                        var cleaned = CleanText(tag.FirstPerformer);
+                        if (cleaned != tag.FirstPerformer)
+                            fileChanges["Künstler"] = $"{tag.FirstPerformer} → {cleaned}";
+                    }
+
+                    if (CleanAlbum.IsChecked == true && !string.IsNullOrEmpty(tag.Album))
+                    {
+                        var cleaned = CleanText(tag.Album);
+                        if (cleaned != tag.Album)
+                            fileChanges["Album"] = $"{tag.Album} → {cleaned}";
+                    }
+
+                    if (CleanAlbumArtist.IsChecked == true && !string.IsNullOrEmpty(tag.FirstAlbumArtist))
+                    {
+                        var cleaned = CleanText(tag.FirstAlbumArtist);
+                        if (cleaned != tag.FirstAlbumArtist)
+                            fileChanges["Album-Künstler"] = $"{tag.FirstAlbumArtist} → {cleaned}";
+                    }
+
+                    if (CleanGenre.IsChecked == true && !string.IsNullOrEmpty(tag.FirstGenre))
+                    {
+                        var cleaned = CleanText(tag.FirstGenre);
+                        if (cleaned != tag.FirstGenre)
+                            fileChanges["Genre"] = $"{tag.FirstGenre} → {cleaned}";
+                    }
+
+                    if (fileChanges.Count > 0)
+                    {
+                        changes[filePath] = fileChanges;
+                        changedCount++;
+                    }
+                }
+                catch { }
+            }
+
+            MessageBox.Show($"Vorschau: {changedCount} Dateien mit Änderungen gefunden!");
+            StatusLabel.Content = $"Vorschau: {changedCount} Dateien ändern sich";
+        }
+
+        private void CleanButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (mp3Files.Count == 0)
+            {
+                MessageBox.Show("Bitte erst einen Ordner auswählen!");
+                return;
+            }
+
+            int processedCount = 0;
+            int changedCount = 0;
+
+            foreach (var filePath in mp3Files)
+            {
+                try
+                {
+                    var file = TagLib.File.Create(filePath);
+                    var tag = file.Tag;
+                    bool changed = false;
+
+                    if (CleanTitle.IsChecked == true && !string.IsNullOrEmpty(tag.Title))
+                    {
+                        var cleaned = CleanText(tag.Title);
+                        if (cleaned != tag.Title)
+                        {
+                            tag.Title = cleaned;
+                            changed = true;
+                        }
+                    }
+
+                    if (CleanArtist.IsChecked == true && !string.IsNullOrEmpty(tag.FirstPerformer))
+                    {
+                        var cleaned = CleanText(tag.FirstPerformer);
+                        if (cleaned != tag.FirstPerformer)
+                        {
+                            tag.FirstPerformer = cleaned;
+                            changed = true;
+                        }
+                    }
+
+                    if (CleanAlbum.IsChecked == true && !string.IsNullOrEmpty(tag.Album))
+                    {
+                        var cleaned = CleanText(tag.Album);
+                        if (cleaned != tag.Album)
+                        {
+                            tag.Album = cleaned;
+                            changed = true;
+                        }
+                    }
+
+                    if (CleanAlbumArtist.IsChecked == true && !string.IsNullOrEmpty(tag.FirstAlbumArtist))
+                    {
+                        var cleaned = CleanText(tag.FirstAlbumArtist);
+                        if (cleaned != tag.FirstAlbumArtist)
+                        {
+                            tag.FirstAlbumArtist = cleaned;
+                            changed = true;
+                        }
+                    }
+
+                    if (CleanGenre.IsChecked == true && !string.IsNullOrEmpty(tag.FirstGenre))
+                    {
+                        var cleaned = CleanText(tag.FirstGenre);
+                        if (cleaned != tag.FirstGenre)
+                        {
+                            tag.FirstGenre = cleaned;
+                            changed = true;
+                        }
+                    }
+
+                    if (changed)
+                    {
+                        file.Save();
+                        changedCount++;
+                    }
+
+                    processedCount++;
+                    ProgressBar.Value = (processedCount * 100) / mp3Files.Count;
+                }
+                catch { }
+            }
+
+            MessageBox.Show($"Fertig! {changedCount} von {processedCount} Dateien wurden bereinigt.");
+            StatusLabel.Content = $"Fertig! {changedCount} Dateien geändert";
+            ProgressBar.Value = 100;
+        }
+    }
+}
